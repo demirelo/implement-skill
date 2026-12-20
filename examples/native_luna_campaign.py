@@ -95,9 +95,9 @@ def main(argv: list[str] | None = None) -> int:
                 "error": item.error,
                 "head_sha": item.head_sha or None,
                 "criteria": {
-                    key: evidence.get("passed")
+                    key: evidence if isinstance(evidence, bool) else evidence.get("passed")
                     for key, evidence in item.criterion_evidence.items()
-                    if isinstance(evidence, dict)
+                    if isinstance(evidence, (bool, dict))
                 },
                 "next": (
                     "none" if item.merged else
