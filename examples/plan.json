@@ -6,7 +6,7 @@
       "id": "calculator-add",
       "title": "Add calculator addition",
       "brief": "Implement addition while preserving the public calculator API.",
-      "touched_areas": ["calculator.py", "tests/"],
+      "touched_areas": ["calculator.py", "tests/test_calculator.py"],
       "acceptance": [
         {
           "id": "addition-tests",

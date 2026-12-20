@@ -277,6 +277,88 @@ class ItemResult:
     merged_at: str = ""
 
 
+_AUTO_ROUTING_DECISION = "campaign_auto_builder_routing_v1"
+
+
+def _adaptive_width(plan: CampaignPlan, repo, base_sha: str, runner) -> tuple[int, str]:
+    """Narrow only when every declared area is verified as a regular file on the pinned base."""
+    if len(plan.items) != 1:
+        return 2, "multiple Plan items"
+    item = plan.items[0]
+    if (not item.touched_areas or len(item.touched_areas) > 2
+            or item.deps or item.reconcile_open_pr or not 1 <= len(item.criteria) <= 3):
+        return 2, "scope or acceptance is not narrow enough for one Builder"
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", base_sha):
+        return 2, "no verified Git base for the scope"
+    for area in item.touched_areas:
+        path = area.removeprefix("./")
+        if (any(c in "*?[]{}\\:" or c.isspace() or ord(c) < 32 or ord(c) == 127
+                for c in path)
+                or any(part in {"", ".", ".."} for part in path.split("/"))):
+            return 2, "scope is not a literal repository path"
+        try:
+            entry = _run(
+                ["git", "--literal-pathspecs", "ls-tree", "-z", base_sha, "--", path],
+                repo, runner,
+            )
+        except CampaignError:
+            return 2, "scope cannot be verified on the pinned Git base"
+        metadata, separator, output_path = entry.removesuffix("\x00").partition("\t")
+        if (not separator or output_path != path
+                or not re.fullmatch(r"100(?:644|755) blob [0-9a-f]{40,64}", metadata)):
+            return 2, "scope contains a non-file or unverified path on the pinned base"
+    return 1, "one bounded, objectively tested item"
+
+
+def _saved_auto_routing(state):
+    entries = [
+        row for row in state["decisions"]
+        if isinstance(row, Mapping) and row.get("kind") == _AUTO_ROUTING_DECISION
+    ]
+    if len(entries) > 1:
+        raise CampaignError("automatic Builder routing checkpoint is ambiguous")
+    return entries[0] if entries else None
+
+
+def _require_saved_routing(saved, requested):
+    if saved is None:
+        return
+    if requested is None or any(saved.get(key) != value for key, value in requested.items()):
+        raise CampaignError(
+            "automatic Builder routing differs from the saved campaign; "
+            "resume with best_of_n=auto and the original Builder pool, Reviewer and strictness"
+        )
+    if (not isinstance(saved.get("width"), int) or isinstance(saved["width"], bool)
+            or saved["width"] not in {1, 2} or not isinstance(saved.get("reason"), str)
+            or not isinstance(saved.get("active_builders"), list)):
+        raise CampaignError("invalid automatic Builder routing checkpoint")
+
+
+def _pin_auto_routing(store, requested, roles, width, reason):
+    decision = {
+        "kind": _AUTO_ROUTING_DECISION, **requested, "width": width,
+        "reason": reason, "active_builders": list(roles.active_builders),
+    }
+    current = store.read()
+    saved = _saved_auto_routing(current)
+    if saved is None:
+        if current.get("external_actions") or any(
+            row["status"] != "pending" or row["phase"] != "pending"
+            for row in current["item_states"].values()
+        ):
+            raise CampaignError("cannot switch an in-progress legacy campaign to automatic routing")
+        try:
+            store.update(campaign_state.StatePatch(current["revision"], {"decisions": [decision]}))
+            return
+        except campaign_state.RevisionConflict:
+            saved = _saved_auto_routing(store.read())
+    if saved != decision:
+        raise CampaignError(
+            "resolved Builder routing differs from the saved campaign; "
+            "restore the original available Builder cohort before resuming"
+        )
+
+
 @dataclass
 class CampaignResult:
     items: dict[str, ItemResult]
@@ -284,6 +366,9 @@ class CampaignResult:
     # reserve, surfaced here so the campaign summary reports the degraded panel. Never silent.
     degraded_builders: tuple = ()
     resources: ResourceUsage | None = None
+    requested_builder_width: int = 2
+    selected_builders: tuple[str, ...] = ()
+    width_reason: str = "explicit or legacy default"
 
     @property
     def usage(self) -> ResourceUsage | None:
@@ -1848,10 +1933,26 @@ def _resume_feedback_blocker(repo, pr, runner) -> str:
 def _resume_finalization_boundary(repo, item, fact, state_store, runner) -> ItemResult:
     """Replay a validated publication checkpoint without creating a new Builder cohort."""
     result = _resumed_item_result(item, fact)
-    if result.status not in {"draft", "ready", "queued"}:
+    if result.status not in {"draft", "ready", "queued", "merged"}:
         return result
     state = state_store.read()
     lifecycle = state["item_states"][item.id].get("lifecycle", {})
+    if result.status == "merged":
+        # Merge identity/ancestry was independently observed by reconciliation. Only attach
+        # acceptance to the exact head whose verified evidence was saved before publication.
+        if isinstance(lifecycle, Mapping) and isinstance(
+            raw := lifecycle.get("publication_checkpoint"), Mapping,
+        ):
+            try:
+                checkpoint = campaign_state.validate_publication_checkpoint(raw)
+            except campaign_state.StateSchemaError:
+                return result
+            if (result.head_sha and result.head_sha == checkpoint["head_sha"]
+                    and result.pr_number == checkpoint["pr_number"]
+                    and result.branch == checkpoint["branch"]):
+                result.criterion_evidence = dict(checkpoint["acceptance_evidence"])
+                result.changed_files = tuple(checkpoint["changed_files"])
+        return result
     if not isinstance(lifecycle, Mapping):
         return _resume_blocked(result, "recovery lifecycle is missing")
     raw_checkpoint = lifecycle.get("publication_checkpoint")
@@ -1866,8 +1967,34 @@ def _resume_finalization_boundary(repo, item, fact, state_store, runner) -> Item
     if pr is None:
         return _resume_blocked(result, "recovery PR identity is missing")
 
+    adopt_draft = False
+    if (checkpoint["pr_number"] is None and not checkpoint["pr_url"]
+            and lifecycle.get("phase") == "pushed" and result.status == "draft"
+            and pr.is_draft and checkpoint["pushed_head_sha"]):
+        payload = {
+            "branch": checkpoint["branch"], "base": checkpoint["pr_base"],
+            "title": checkpoint["title"],
+        }
+        key = campaign_state.stable_action_key(state["campaign_id"], item.id, "open_draft_pr",
+                                               payload)
+        action = state["external_actions"].get(key, {})
+        observed = action.get("result")
+        row = forge["pr"]
+        # Reconciliation may have seen the create before the original caller received its
+        # response. Bind only a matching manager intent, exact marker and exact pushed head.
+        adopt_draft = (
+            checkpoint["open_action_key"] == key
+            and action.get("status") == "completed"
+            and action.get("payload") == payload
+            and [open_key for open_key, entry in state["external_actions"].items()
+                 if entry["item_id"] == item.id and entry["action"] == "open_draft_pr"] == [key]
+            and isinstance(observed, Mapping)
+            and observed.get("pr_number") == pr.number and observed.get("pr_url") == pr.url
+            and marker_key(row.get("body")) == key
+            and pr.head_sha == checkpoint["pushed_head_sha"]
+        )
     mismatches = []
-    if checkpoint["pr_number"] != pr.number:
+    if checkpoint["pr_number"] != pr.number and not adopt_draft:
         mismatches.append("PR number")
     if checkpoint["pr_url"] and checkpoint["pr_url"] != pr.url:
         mismatches.append("PR URL")
@@ -1909,6 +2036,8 @@ def _resume_finalization_boundary(repo, item, fact, state_store, runner) -> Item
     if mismatches:
         return _resume_blocked(result, "recovery evidence mismatch: " + ", ".join(mismatches))
 
+    result.criterion_evidence = dict(checkpoint["acceptance_evidence"])
+    result.changed_files = tuple(checkpoint["changed_files"])
     eligibility = checkpoint["eligibility"]
     if lifecycle.get("automerge") is not None and lifecycle.get("automerge") != eligibility["eligible"]:
         return _resume_blocked(result, "lifecycle auto-merge flag disagrees with checkpoint eligibility")
@@ -1950,6 +2079,15 @@ def _resume_finalization_boundary(repo, item, fact, state_store, runner) -> Item
         "method": method,
     }
     merge_action_key = state_store.action_key(item.id, "merge_pr", merge_payload)
+    if adopt_draft:
+        checkpoint = campaign_state.validate_publication_checkpoint({
+            **checkpoint, "pr_number": pr.number, "pr_url": pr.url,
+        })
+        state_store.update(campaign_state.StatePatch(state["revision"], {
+            "item_states": {item.id: {"lifecycle": {
+                "phase": "draft", "publication_checkpoint": checkpoint, "pr_number": pr.number,
+            }}},
+        }))
 
     def boundary(phase, action, payload):
         if phase == "before":
@@ -2125,6 +2263,13 @@ def _resume_pushed_branch(repo, item, fact, state_store, runner, *, prs=None) ->
         return _resume_blocked(result, "pushed-branch checkpoint has no persisted open intent")
     if action is not None and action.get("status") == "completed":
         return _resume_blocked(result, "completed PR action has no matching PR")
+    if any(
+        isinstance(row, Mapping)
+        and row.get("headRefName") == checkpoint["branch"]
+        and marker_key(row.get("body")) != expected_key
+        for row in (prs or ())
+    ):
+        return _resume_blocked(result, "existing PR on the pushed branch has no matching action marker")
     try:
         _, action, _ = state_store.begin_action(
             item.id, "open_draft_pr", payload=payload, key=checkpoint["open_action_key"],
@@ -2819,7 +2964,8 @@ def run_campaign(repo, plan, *, models=None, builders=None, reviewer=None, best_
 
     Users supply only the Plan and a model config:
     `{"builders": [...], "reviewer": "...", "best_of_n": 2}`.
-    The width defaults to 2. The optional callback arguments are host/runtime seams for
+    The width defaults to 2. Set best_of_n="auto" to opt into narrow-plan routing.
+    The optional callback arguments are host/runtime seams for
     orchestrator-only models and offline tests. ``verification_backends`` is an optional explicit
     backend allowlist for trusted, host-controlled runs; omitted means normal backend discovery.
     """
@@ -2846,8 +2992,6 @@ def run_campaign(repo, plan, *, models=None, builders=None, reviewer=None, best_
     builders, reviewer, width, strict = _normalize_model_config(
         models, builders, reviewer, best_of_n, strict,
     )
-    roles = RoleModels(builders if builders is not None else (),
-                       reviewer if reviewer is not None else "", width, strict=strict)
     profile = profile or load_profile(start=Path(repo)) or default_profile(_MODELS, _PROVIDERS)
     if scheduler is not None and not isinstance(scheduler, Scheduler):
         raise TypeError("scheduler must be a Scheduler")
@@ -2859,6 +3003,50 @@ def run_campaign(repo, plan, *, models=None, builders=None, reviewer=None, best_
     # Every child git/forge operation receives this one metered runner.  Local process calls remain
     # uncharged, while ``gh`` API calls consume the same global cap as model calls.
     runner = scheduler.wrap_runner(runner)
+    results: dict[str, ItemResult] = {}
+    pending = list(plan.items)
+    by_id = {x.id: x for x in pending}
+    if len(by_id) != len(pending):
+        raise CampaignError("Plan item ids must be unique")
+    branches = [_branch(x) for x in pending]
+    if len(set(branches)) != len(branches):
+        raise CampaignError("Plan items resolve to duplicate PR branch names")
+    worktree_keys = [re.sub(r"[^A-Za-z0-9._-]", "_", x.id) or "item" for x in pending]
+    if len(set(worktree_keys)) != len(worktree_keys):
+        raise CampaignError("Plan item ids resolve to duplicate worktree names")
+    missing_deps = {d for x in pending for d in x.deps if d not in by_id}
+    if missing_deps:
+        raise CampaignError(f"unknown Plan dependencies: {sorted(missing_deps)}")
+    auto_request = None
+    width_reason = "explicit or legacy default"
+    state_store = None
+    if width == "auto":
+        requested_roles = RoleModels(builders if builders is not None else (),
+                                     reviewer if reviewer is not None else "", 1, strict=strict)
+        auto_request = {
+            "mode": "auto", "builders": list(requested_roles.builders),
+            "reviewer": requested_roles.reviewer, "strict": requested_roles.strict,
+        }
+    if campaign_state.state_exists(repo, home=state_home):
+        _require_saved_routing(
+            _saved_auto_routing(campaign_state.load_state(repo, home=state_home)), auto_request,
+        )
+    if auto_request is not None:
+        state_store = _initial_campaign_state(
+            repo, plan, runner, home=state_home, campaign_id=campaign_id, plan_id=plan_id,
+            refresh_base=item_executor is None,
+        )
+        state = state_store.read() if state_store is not None else None
+        saved = _saved_auto_routing(state) if state is not None else None
+        _require_saved_routing(saved, auto_request)
+        if saved is not None:
+            width, width_reason = saved["width"], saved["reason"]
+        else:
+            width, width_reason = _adaptive_width(
+                plan, repo, state["base_sha"] if state is not None else "", runner,
+            )
+    roles = RoleModels(builders if builders is not None else (),
+                       reviewer if reviewer is not None else "", width, strict=strict)
     pool = profile.get("pool", {})
     overrides = builder_dispatchers or {}
     # check the FULL candidate pool (roles.builders), not just the first N — reserves must be
@@ -2951,26 +3139,15 @@ def run_campaign(repo, plan, *, models=None, builders=None, reviewer=None, best_
                 env=env,
             )
 
-    results: dict[str, ItemResult] = {}
-    pending = list(plan.items)
-    by_id = {x.id: x for x in pending}
-    if len(by_id) != len(pending):
-        raise CampaignError("Plan item ids must be unique")
-    branches = [_branch(x) for x in pending]
-    if len(set(branches)) != len(branches):
-        raise CampaignError("Plan items resolve to duplicate PR branch names")
-    worktree_keys = [re.sub(r"[^A-Za-z0-9._-]", "_", x.id) or "item" for x in pending]
-    if len(set(worktree_keys)) != len(worktree_keys):
-        raise CampaignError("Plan item ids resolve to duplicate worktree names")
-    missing_deps = {d for x in pending for d in x.deps if d not in by_id}
-    if missing_deps:
-        raise CampaignError(f"unknown Plan dependencies: {sorted(missing_deps)}")
-    # Initialize manager-owned canonical state before any workstream starts.  The append-only
-    # continuity event log remains a separate audit/on-demand surface.
-    state_store = _initial_campaign_state(
-        repo, plan, runner, home=state_home, campaign_id=campaign_id, plan_id=plan_id,
-        refresh_base=item_executor is None,
-    )
+    if state_store is None:
+        state_store = _initial_campaign_state(
+            repo, plan, runner, home=state_home, campaign_id=campaign_id, plan_id=plan_id,
+            refresh_base=item_executor is None,
+        )
+    if state_store is not None:
+        _require_saved_routing(_saved_auto_routing(state_store.read()), auto_request)
+        if auto_request is not None:
+            _pin_auto_routing(state_store, auto_request, roles, width, width_reason)
     resume_snapshot = None
     # Read-first restart barrier: all canonical, local, remote, PR, head/check, queue, and merge
     # evidence is collected before the first worktree/branch/forge mutation in this invocation.
@@ -3180,5 +3357,8 @@ def run_campaign(repo, plan, *, models=None, builders=None, reviewer=None, best_
     return CampaignResult(
         items=results,
         degraded_builders=degraded_builders,
+        requested_builder_width=width,
+        selected_builders=roles.active_builders,
+        width_reason=width_reason,
         resources=scheduler.snapshot(),
     )

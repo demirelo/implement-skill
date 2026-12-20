@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from implement_skill import cli, demo, runtime_env
+from implement_skill.campaign import CampaignError
 
 
 @pytest.fixture(scope="module")
@@ -382,3 +383,111 @@ def test_module_smoke_compatibility_surface_remains_json():
     assert report["mode"] == "offline"
     assert report["before_gate"] != 0
     assert report["after_gate"] == 0
+
+
+def test_adaptive_demo_resumes_completed_state_without_duplicate_work(tmp_path, monkeypatch):
+    run_campaign = demo.run_campaign
+    seen = []
+
+    def apply_then_restart(repo, plan, **kwargs):
+        plan["items"][0]["touched_areas"] = ["calculator.py", "tests/test_calculator.py"]
+        kwargs["best_of_n"] = "auto"
+        completed = run_campaign(repo, plan, **kwargs)
+        assert completed.requested_builder_width == 1
+        assert completed.resources.builder_calls > 0
+        calls_before_resume = len(kwargs["runner"].gh_commands)
+        resumed = run_campaign(repo, plan, **kwargs)
+        reread = kwargs["runner"].gh_commands[calls_before_resume:]
+        assert resumed.resources.builder_calls == 0
+        assert resumed.items["calculator"].status == "merged"
+        assert not any(command[:3] == ("gh", "pr", "create") for command in reread)
+        seen.append(resumed)
+        return completed
+
+    monkeypatch.setattr(demo, "run_campaign", apply_then_restart)
+    result = demo.run_demo(tmp_path / "kept")
+    assert result.ok, result.error
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("marker_matches", [True, False])
+def test_auto_resume_after_pr_create_response_is_lost(tmp_path, monkeypatch, marker_matches):
+    class InterruptingForge(demo.DemoForgeRunner):
+        interrupted = False
+
+        def __call__(self, argv, *args, **kwargs):
+            result = super().__call__(argv, *args, **kwargs)
+            if tuple(argv[:3]) == ("gh", "pr", "create") and not self.interrupted:
+                assert result.returncode == 0
+                self.interrupted = True
+                self.ci_repaired = True  # The CI observation arrives while the host is gone.
+                raise KeyboardInterrupt("lost connection after the forge accepted create")
+            return result
+
+    run_campaign = demo.run_campaign
+    seen = []
+
+    def run_interrupted(repo, plan, **kwargs):
+        plan["items"][0]["touched_areas"] = ["calculator.py", "tests/test_calculator.py"]
+        kwargs["best_of_n"] = "auto"
+        forge = kwargs["runner"]
+        with pytest.raises(KeyboardInterrupt, match="lost connection"):
+            run_campaign(repo, plan, **kwargs)
+        assert forge.interrupted
+        snapshot = len(forge.calls)
+        with pytest.raises(CampaignError, match="resume with best_of_n=auto"):
+            run_campaign(repo, plan, **(kwargs | {"best_of_n": 1}))
+        assert len(forge.calls) == snapshot  # Stop before executing any forge or Builder action.
+        if not marker_matches:
+            forge.pr["body"] = "PR with the same title and branch, but no action marker."
+        resumed = run_campaign(repo, plan, **kwargs)
+        assert resumed.resources.builder_calls == 0
+        if not marker_matches:
+            assert resumed.items["calculator"].status == "blocked"
+            assert all(c[:3] not in {("gh", "pr", "ready"), ("gh", "pr", "merge")}
+                       for c in forge.gh_commands)
+            assert sum(c[:3] == ("gh", "pr", "create") for c in forge.gh_commands) == 1
+            seen.append(resumed)
+            return resumed
+        assert resumed.items["calculator"].status == "queued", resumed.items["calculator"].error
+        result = run_campaign(repo, plan, **kwargs)
+        assert result.resources.builder_calls == 0
+        assert result.items["calculator"].status == "merged", result.items["calculator"].error
+        assert sum(c[:2] == ("git", "push") and c[-1] != "main" for c in forge.calls) == 1
+        for verb in ("create", "ready", "merge"):
+            assert sum(c[:3] == ("gh", "pr", verb) for c in forge.gh_commands) == 1
+        seen.append(result)
+        return result
+
+    monkeypatch.setattr(demo, "run_campaign", run_interrupted)
+    result = demo.run_demo(tmp_path / "kept-interrupted", runner_factory=InterruptingForge)
+    assert result.ok == marker_matches, result.error
+    assert len(seen) == 1, result.error
+
+
+def test_native_cli_auto_and_luna_alias_forward_unchanged(monkeypatch, capsys):
+    from examples import native_luna_campaign as entry
+
+    monkeypatch.setattr(entry, "load_profile", lambda **_:
+                        {"pool": {"alias": {"backend": "codex_mcp",
+                                            "model": entry.DEFAULT_MODEL},
+                                  "external": {"backend": "team_dispatch"}}})
+    seen = {}
+
+    def fake_campaign(_repo, _plan, **kwargs):
+        seen.update(kwargs)
+        return SimpleNamespace(
+            items={}, degraded_builders=(), resources=None, selected_builders=("alias",),
+            requested_builder_width=1, width_reason="fixture",
+        )
+
+    monkeypatch.setattr(entry, "run_campaign", fake_campaign)
+    assert entry.main([
+        ".", "--autonomy", "ready", "--builder", "alias", "--builder", "external",
+        "--best-of-n", "auto",
+    ]) == 0
+    assert seen["models"] == {
+        "builders": ["alias", "external"], "reviewer": "muse", "best_of_n": "auto",
+    }
+    assert list(seen["builder_dispatchers"]) == ["alias"]
+    assert json.loads(capsys.readouterr().out)["routing"]["planned_builders"] == ["alias"]
