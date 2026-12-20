@@ -148,7 +148,7 @@ def test_demo_runs_production_campaign_and_records_lifecycle(tmp_path):
     forge_commands = summary["lifecycle_evidence"]["forge_commands"]
     draft_index = next(
         index for index, command in enumerate(forge_commands)
-        if command[:3] == ("gh", "pr", "create")
+        if command[:3] == ["gh", "pr", "create"]
     )
     comment_indices = [
         index for index, command in enumerate(forge_commands)
