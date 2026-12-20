@@ -1087,12 +1087,30 @@ def test_campaign_preflight_requires_reviewer(monkeypatch):
     (["."], "auto", ("a", "b")),
     (["src/**"], "auto", ("a", "b")),
     (["src"], "auto", ("a", "b")),
+    (["src.v1"], "auto", ("a", "b")),
+    (["new.py"], "auto", ("a", "b")),
     (["../a.py"], "auto", ("a", "b")),
     (["/src/a.py"], "auto", ("a", "b")),
     (["src/a.py"], 2, ("a", "b")),
     (["src/a.py"], None, ("a", "b")),
 ])
-def test_adaptive_builder_width_is_resolved_before_worker_dispatch(areas, width, expected):
+def test_adaptive_builder_width_is_resolved_before_worker_dispatch(
+    areas, width, expected, tmp_path,
+):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    for relative in ("src/a.py", "tests/test_a.py", "src.v1/child.py"):
+        path = repo / relative
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("# sample\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+         "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"],
+        cwd=repo, check=True,
+    )
+    (repo / "new.py").touch()  # Not a known file on the pinned base.
     seen = []
 
     def execute(item, roles, _prior):
@@ -1100,14 +1118,14 @@ def test_adaptive_builder_width_is_resolved_before_worker_dispatch(areas, width,
         return ItemResult(item_id=item.id, status="ready")
 
     result = run_campaign(
-        "/repo",
+        repo,
         {"items": [{
             "id": "a", "title": "A", "brief": "scope",
             "touched_areas": areas,
             "acceptance": [{"id": "A1", "statement": "works", "oracle_path": "tests/a.py"}],
         }]},
         builders=["a", "b"], reviewer="reviewer", best_of_n=width,
-        profile=_profile(), item_executor=execute,
+        profile=_profile(), item_executor=execute, state_home=tmp_path / "state",
     )
     assert seen == [(expected, "reviewer")]
     assert result.requested_builder_width == len(expected)

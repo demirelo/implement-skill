@@ -13,7 +13,11 @@ best_of_n: 2
 ```
 
 The width defaults to 2. Opt in to `best_of_n: auto` for conservative narrow-plan routing;
-use the same Plan, pool and width choice on resume. An explicit integer is unchanged. **`builders` is a candidate pool, not a fixed set.** Selection order is the
+width 1 requires a single item with up to two exact tracked regular files on the pinned base and
+up to three executable criteria. Directories, missing paths and ambiguous scopes take width 2.
+Use the same Plan, pool, Reviewer and width choice on resume. Auto pins the request, effective
+width and available cohort in canonical state; changing them (including omitting auto) stops
+before Builder or forge mutations. Existing non-auto checkpoints remain compatible. **`builders` is a candidate pool, not a fixed set.** Selection order is the
 user's; the first `best_of_n` **available** Builders run each item. If a primary is unavailable at
 preflight, the next live model in the list **substitutes** for it; a shorter (or partly-dead) list
 just runs fewer — the campaign proceeds as long as **≥1** Builder is live (the Reviewer must always

@@ -4,8 +4,8 @@ Choose five actual engineering tasks before seeing outcomes: two narrow fixes, o
 Plan, one deliberately red gate, and one interrupted publication resumed with the same state.
 Use disposable independent checkouts/forges at the same base, the same Plan, protected oracles,
 ordered model pool, Reviewer, budgets, privacy and publication mode. Alternate which workflow
-goes first. The former workflow uses explicit width 2, or its historical actual width if different;
-the candidate uses auto. Preserve the same fixtures and do not count synthetic outcomes as live.
+goes first. Run the former workflow at its historical actual width (the native example already defaults to
+1; use width 2 only when that was the old configuration). Run the candidate with auto. Preserve the same fixtures and do not count synthetic outcomes as live.
 
 For each run record: acceptance (unchanged criterion pass and independent review), active human
 minutes spent specifying, coordinating, reviewing and recovering, total elapsed time, metered

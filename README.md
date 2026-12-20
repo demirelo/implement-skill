@@ -83,12 +83,17 @@ python3 examples/native_luna_campaign.py /path/to/repo \
 ~~~
 
 The native example accepts `--best-of-n auto` and repeatable `--builder MODEL_ID`
-for an ordered configured pool. Keep the same Plan and flags on resume. Without these flags
-the example still uses one Luna Builder; the Python API still defaults to width 2. For broader
-plans, auto requests two configured Builders and strict mode stops if they are unavailable.
+for an ordered configured pool. Without these flags the native example uses one Luna Builder;
+the Python API still defaults to width 2. The native example is strict: all configured Builders
+must be available, even reserves. It wires the local bridge only to configured native Luna
+entries (including aliases with Luna's exact model ID). It never substitutes roles. For broader
+plans auto requests two configured Builders. Keep the same Plan, flags, and cohort on resume:
+auto pins both the routing request and resolved cohort in canonical state. Availability preflight
+still precedes forge reconciliation, so an unavailable provider can block even a terminal resume.
 For example, with two configured Builder IDs, append
 `--best-of-n auto --builder luna --builder YOUR_SECOND_BUILDER_ID` to the command above.
-Its JSON receipt reports routing, metered resources, criterion evidence and next actions. See the
+Its JSON receipt reports the planned cohort, per-invocation resources, criterion evidence
+and next actions. See the
 [five-task evaluation](skills/implement/references/evaluate-handoffs.md).
 
 Use --autonomy auto-merge only when repository policy authorizes automatic merging. The same command
