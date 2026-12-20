@@ -53,7 +53,7 @@ projections, not a new parallel tracker. The manager takes validated Builder out
 gate and sends the evidence to the independent Reviewer. Carry only criterion IDs, the relevant
 diff/base IDs, failing command and compact evidence into repair, not the worker transcript.
 
-Recommend `best_of_n: auto` when the user delegates width. A bounded, single tested item starts
+Recommend `best_of_n: auto` when the user delegates width. One item with up to two explicitly named files and up to three criteria starts
 with one Builder; broad, dependency-bearing, missing-scope or reconciliation work uses two.
 The package still defaults to two when omitted for old callers. Respect explicit width and
 strictness, retry budgets and publication authority; never add a new provider or widen the

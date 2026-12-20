@@ -93,6 +93,18 @@ def main(argv: list[str] | None = None) -> int:
                 "merged": item.merged,
                 "pr_url": item.pr_url,
                 "error": item.error,
+                "head_sha": item.head_sha or None,
+                "criteria": {
+                    key: evidence.get("passed")
+                    for key, evidence in item.criterion_evidence.items()
+                    if isinstance(evidence, dict)
+                },
+                "next": (
+                    "none" if item.merged else
+                    "review PR" if item.status == "ready" else
+                    "re-run same command to reconcile forge state" if item.status == "queued" else
+                    "inspect item error and canonical checkpoint"
+                ),
             }
             for item_id, item in result.items.items()
         },

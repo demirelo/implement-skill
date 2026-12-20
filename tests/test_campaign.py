@@ -1086,6 +1086,9 @@ def test_campaign_preflight_requires_reviewer(monkeypatch):
     ([], "auto", ("a", "b")),
     (["."], "auto", ("a", "b")),
     (["src/**"], "auto", ("a", "b")),
+    (["src"], "auto", ("a", "b")),
+    (["../a.py"], "auto", ("a", "b")),
+    (["/src/a.py"], "auto", ("a", "b")),
     (["src/a.py"], 2, ("a", "b")),
     (["src/a.py"], None, ("a", "b")),
 ])

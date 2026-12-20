@@ -282,10 +282,18 @@ def _adaptive_width(plan: CampaignPlan) -> tuple[int, str]:
     if len(plan.items) != 1:
         return 2, "multiple Plan items"
     item = plan.items[0]
+    def looks_like_file(area: str) -> bool:
+        normalized = area.removeprefix("./")
+        parts = normalized.split("/")
+        return (
+            not any(c in normalized for c in "*?[]\\:")
+            and all(part not in {"", ".", ".."} for part in parts)
+            and bool(re.search(r"[^.]\.[A-Za-z0-9]+$", parts[-1]))
+        )
+
     if (not item.touched_areas or len(item.touched_areas) > 2
-            or any(area.strip("./ ") == "" or any(c in area for c in "*?[")
-                   for area in item.touched_areas)
-            or item.deps or item.reconcile_open_pr or not item.tests_required
+            or not all(looks_like_file(area) for area in item.touched_areas)
+            or item.deps or item.reconcile_open_pr
             or not 1 <= len(item.criteria) <= 3):
         return 2, "scope or acceptance is not narrow enough for one Builder"
     return 1, "one bounded, objectively tested item"

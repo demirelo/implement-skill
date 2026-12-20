@@ -148,7 +148,7 @@ def test_demo_runs_production_campaign_and_records_lifecycle(tmp_path):
     forge_commands = summary["lifecycle_evidence"]["forge_commands"]
     draft_index = next(
         index for index, command in enumerate(forge_commands)
-        if command[:3] == ["gh", "pr", "create"]
+        if command[:3] == ("gh", "pr", "create")
     )
     comment_indices = [
         index for index, command in enumerate(forge_commands)
@@ -382,3 +382,28 @@ def test_module_smoke_compatibility_surface_remains_json():
     assert report["mode"] == "offline"
     assert report["before_gate"] != 0
     assert report["after_gate"] == 0
+
+
+def test_adaptive_demo_resumes_completed_state_without_duplicate_work(tmp_path, monkeypatch):
+    run_campaign = demo.run_campaign
+    seen = []
+
+    def apply_then_restart(repo, plan, **kwargs):
+        plan["items"][0]["touched_areas"] = ["calculator.py", "tests/test_calculator.py"]
+        kwargs["best_of_n"] = "auto"
+        completed = run_campaign(repo, plan, **kwargs)
+        assert completed.requested_builder_width == 1
+        assert completed.resources.builder_calls > 0
+        calls_before_resume = len(kwargs["runner"].gh_commands)
+        resumed = run_campaign(repo, plan, **kwargs)
+        reread = kwargs["runner"].gh_commands[calls_before_resume:]
+        assert resumed.resources.builder_calls == 0
+        assert resumed.items["calculator"].status == "merged"
+        assert not any(command[:3] == ("gh", "pr", "create") for command in reread)
+        seen.append(resumed)
+        return completed
+
+    monkeypatch.setattr(demo, "run_campaign", apply_then_restart)
+    result = demo.run_demo(tmp_path / "kept")
+    assert result.ok, result.error
+    assert len(seen) == 1
