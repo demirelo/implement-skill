@@ -17,7 +17,7 @@ The user supplies a Plan and explicit roles:
 ```yaml
 builders: [model-a, model-b]  # ordered candidate pool
 reviewer: model-r
-best_of_n: 2                  # defaults to 2
+best_of_n: auto               # opt-in routing; explicit integer overrides
 strict: false                 # optional; exact availability when true
 ```
 
@@ -41,6 +41,23 @@ For OpenRouter dispatches, read [prompt caching](references/openrouter-caching.m
 stable item context from mutable feedback, reuse per-workstream routing keys, and record actual
 cache/cost evidence. Never change models, privacy, source freshness or review independence merely
 to improve cache hits. Existing opaque prompts are not automatically repacked.
+
+## Set up once, then hand off directly
+
+Convert the supplied Plan into a one-minute readback: objective, non-goals, allowed paths,
+protected fixtures, criterion → command → expected result, dependency, and publication mode.
+Derive missing *wording* from supplied evidence without inventing requirements or overwriting
+fixtures. If a gate or authority is genuinely missing, name the exact blocker; do not burn model
+turns or ask the user to forward messages. Use the existing canonical checkpoint and role
+projections, not a new parallel tracker. The manager takes validated Builder output into the
+gate and sends the evidence to the independent Reviewer. Carry only criterion IDs, the relevant
+diff/base IDs, failing command and compact evidence into repair, not the worker transcript.
+
+Recommend `best_of_n: auto` when the user delegates width. A bounded, single tested item starts
+with one Builder; broad, dependency-bearing, missing-scope or reconciliation work uses two.
+The package still defaults to two when omitted for old callers. Respect explicit width and
+strictness, retry budgets and publication authority; never add a new provider or widen the
+campaign on a failure. See [the five-task evaluation](references/evaluate-handoffs.md).
 
 ## Execution decisions
 

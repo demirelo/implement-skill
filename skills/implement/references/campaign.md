@@ -12,7 +12,8 @@ reviewer: sol
 best_of_n: 2
 ```
 
-The width defaults to 2. **`builders` is a candidate pool, not a fixed set.** Selection order is the
+The width defaults to 2. Opt in to `best_of_n: auto` for conservative narrow-plan routing;
+use the same Plan, pool and width choice on resume. An explicit integer is unchanged. **`builders` is a candidate pool, not a fixed set.** Selection order is the
 user's; the first `best_of_n` **available** Builders run each item. If a primary is unavailable at
 preflight, the next live model in the list **substitutes** for it; a shorter (or partly-dead) list
 just runs fewer — the campaign proceeds as long as **≥1** Builder is live (the Reviewer must always

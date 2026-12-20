@@ -82,6 +82,13 @@ python3 examples/native_luna_campaign.py /path/to/repo \
   --autonomy ready
 ~~~
 
+The native example accepts `--best-of-n auto` and repeatable `--builder MODEL_ID`
+for an ordered configured pool. Keep the same Plan and flags on resume. Without these flags
+the example still uses one Luna Builder; the Python API still defaults to width 2. For broader
+plans, auto requests two configured Builders and strict mode stops if they are unavailable.
+Its JSON receipt reports routing and metered resources. See the
+[five-task evaluation](skills/implement/references/evaluate-handoffs.md).
+
 Use --autonomy auto-merge only when repository policy authorizes automatic merging. The same command
 is safe to rerun after an interruption because canonical state and completed forge actions are
 reconciled before new work begins.

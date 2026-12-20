@@ -1079,3 +1079,33 @@ def test_campaign_preflight_requires_reviewer(monkeypatch):
     with pytest.raises(CampaignError, match="Reviewer model unavailable"):
         _select_campaign_builders(RoleModels(("a", "b"), "reviewer", best_of_n=2),
                                   _profile(), {}, reviewer_fn=None, env={}, runner=None, strict=False)
+
+
+@pytest.mark.parametrize(("areas", "width", "expected"), [
+    (["src/a.py", "tests/test_a.py"], "auto", ("a",)),
+    ([], "auto", ("a", "b")),
+    (["."], "auto", ("a", "b")),
+    (["src/**"], "auto", ("a", "b")),
+    (["src/a.py"], 2, ("a", "b")),
+    (["src/a.py"], None, ("a", "b")),
+])
+def test_adaptive_builder_width_is_resolved_before_worker_dispatch(areas, width, expected):
+    seen = []
+
+    def execute(item, roles, _prior):
+        seen.append((roles.active_builders, roles.reviewer))
+        return ItemResult(item_id=item.id, status="ready")
+
+    result = run_campaign(
+        "/repo",
+        {"items": [{
+            "id": "a", "title": "A", "brief": "scope",
+            "touched_areas": areas,
+            "acceptance": [{"id": "A1", "statement": "works", "oracle_path": "tests/a.py"}],
+        }]},
+        builders=["a", "b"], reviewer="reviewer", best_of_n=width,
+        profile=_profile(), item_executor=execute,
+    )
+    assert seen == [(expected, "reviewer")]
+    assert result.requested_builder_width == len(expected)
+    assert result.selected_builders == expected

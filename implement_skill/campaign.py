@@ -277,6 +277,20 @@ class ItemResult:
     merged_at: str = ""
 
 
+def _adaptive_width(plan: CampaignPlan) -> tuple[int, str]:
+    """Conservative campaign-wide routing; this never changes after a worker fails."""
+    if len(plan.items) != 1:
+        return 2, "multiple Plan items"
+    item = plan.items[0]
+    if (not item.touched_areas or len(item.touched_areas) > 2
+            or any(area.strip("./ ") == "" or any(c in area for c in "*?[")
+                   for area in item.touched_areas)
+            or item.deps or item.reconcile_open_pr or not item.tests_required
+            or not 1 <= len(item.criteria) <= 3):
+        return 2, "scope or acceptance is not narrow enough for one Builder"
+    return 1, "one bounded, objectively tested item"
+
+
 @dataclass
 class CampaignResult:
     items: dict[str, ItemResult]
@@ -284,6 +298,9 @@ class CampaignResult:
     # reserve, surfaced here so the campaign summary reports the degraded panel. Never silent.
     degraded_builders: tuple = ()
     resources: ResourceUsage | None = None
+    requested_builder_width: int = 2
+    selected_builders: tuple[str, ...] = ()
+    width_reason: str = "explicit or legacy default"
 
     @property
     def usage(self) -> ResourceUsage | None:
@@ -2819,7 +2836,8 @@ def run_campaign(repo, plan, *, models=None, builders=None, reviewer=None, best_
 
     Users supply only the Plan and a model config:
     `{"builders": [...], "reviewer": "...", "best_of_n": 2}`.
-    The width defaults to 2. The optional callback arguments are host/runtime seams for
+    The width defaults to 2. Set best_of_n="auto" to opt into narrow-plan routing.
+    The optional callback arguments are host/runtime seams for
     orchestrator-only models and offline tests. ``verification_backends`` is an optional explicit
     backend allowlist for trusted, host-controlled runs; omitted means normal backend discovery.
     """
@@ -2846,6 +2864,9 @@ def run_campaign(repo, plan, *, models=None, builders=None, reviewer=None, best_
     builders, reviewer, width, strict = _normalize_model_config(
         models, builders, reviewer, best_of_n, strict,
     )
+    width_reason = "explicit or legacy default"
+    if width == "auto":
+        width, width_reason = _adaptive_width(plan)
     roles = RoleModels(builders if builders is not None else (),
                        reviewer if reviewer is not None else "", width, strict=strict)
     profile = profile or load_profile(start=Path(repo)) or default_profile(_MODELS, _PROVIDERS)
@@ -3180,5 +3201,8 @@ def run_campaign(repo, plan, *, models=None, builders=None, reviewer=None, best_
     return CampaignResult(
         items=results,
         degraded_builders=degraded_builders,
+        requested_builder_width=width,
+        selected_builders=roles.active_builders,
+        width_reason=width_reason,
         resources=scheduler.snapshot(),
     )
