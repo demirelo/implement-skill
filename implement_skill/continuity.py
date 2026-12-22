@@ -387,7 +387,7 @@ def status(repo_path, home=None) -> dict:
         if not isinstance(e, dict):
             continue
         t = e.get("type", "?")
-        if isinstance(t, (dict, list)):  # unhashable, cannot be a count key
+        if not isinstance(t, str):  # only strings are valid types and safe JSON keys
             t = "?"
         counts[t] = counts.get(t, 0) + 1
     ledgers = {}

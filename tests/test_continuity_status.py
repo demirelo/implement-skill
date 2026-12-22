@@ -57,3 +57,15 @@ def test_status_memory_is_bounded(tmp_path):
     assert st["events"] == {"decision": 4000}
     assert st["ledgers"] == {"m": 4000}
     assert peak < 1_000_000
+
+
+def test_status_normalizes_non_string_types_without_duplicate_json_keys(tmp_path):
+    repo, home, d = _panel(tmp_path)
+    events = [{"type": value} for value in [1, "1", 1.5, "1.5", True, "true", False, "false", None, "null", [], {}, ""]]
+    events += [{}]
+    (d / "events.jsonl").write_text("\n".join(json.dumps(event) for event in events))
+    counts = continuity.status(repo, home)["events"]
+    assert counts == {"?": 8, "1": 1, "1.5": 1, "true": 1, "false": 1, "null": 1, "": 1}
+    pairs = json.loads(json.dumps(counts), object_pairs_hook=list)
+    keys = [key for key, _ in pairs]
+    assert len(keys) == len(set(keys))
