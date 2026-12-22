@@ -368,17 +368,33 @@ def reset(repo_path, home=None) -> bool:
     return True
 
 
+def _iter_lines(path):
+    """Yield the lines str.splitlines() would, one physical line in memory at a time."""
+    with path.open(errors="replace") as f:
+        for chunk in f:
+            yield from chunk.splitlines()
+
+
 def status(repo_path, home=None) -> dict:
     d = panel_dir(repo_path, home)
     counts: dict = {}
-    for e in load_events(repo_path, home):
+    events = d / "events.jsonl"
+    for line in _iter_lines(events) if events.exists() else ():
+        try:
+            e = json.loads(line.strip())
+        except ValueError:  # blank, truncated or invalid
+            continue
+        if not isinstance(e, dict):
+            continue
         t = e.get("type", "?")
+        if isinstance(t, (dict, list)):  # unhashable, cannot be a count key
+            t = "?"
         counts[t] = counts.get(t, 0) + 1
     ledgers = {}
     pd = d / "providers"
     if pd.exists():
         for f in sorted(pd.glob("*.md")):
-            ledgers[f.stem] = len(f.read_text().splitlines())
+            ledgers[f.stem] = sum(1 for _ in _iter_lines(f))
     canonical = d / "campaign-state.json"
     return {"slug": repo_slug(repo_path), "dir": str(d), "exists": exists(repo_path, home),
             "events": counts, "ledgers": ledgers,
