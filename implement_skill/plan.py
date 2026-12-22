@@ -41,21 +41,43 @@ def _norm(title: str) -> str:
     return " ".join(title.split()).lower()
 
 
+def _include_crux(title, present, architects) -> Crux:
+    # Dict order is part of the output: includers first, then omitters, each in proposal order.
+    # setdefault keeps "include" when proposals sharing an architect name disagree.
+    positions = dict.fromkeys(present, "include")
+    for name in architects:
+        positions.setdefault(name, "omit")
+    return Crux(topic=f"include slice {title!r}?", positions=positions)
+
+
+def _find_cruxes_by_title(proposals) -> list:
+    # normalized title -> (first-seen original title, indexes of the proposals containing it)
+    index: dict = {}
+    for i, p in enumerate(proposals):
+        for s in p.slices:
+            key = _norm(s.title)
+            if key not in index:
+                index[key] = (s.title, [i])
+            elif index[key][1][-1] != i:
+                index[key][1].append(i)
+    architects = [p.architect for p in proposals]
+    return [_include_crux(title, [architects[i] for i in members], architects)
+            for title, members in index.values() if len(members) != len(architects)]
+
+
 def find_cruxes(proposals, same_slice=None) -> list:
-    same = same_slice or (lambda a, b: _norm(a.title) == _norm(b.title))
+    if not same_slice:
+        return _find_cruxes_by_title(proposals)
     all_slices = [s for p in proposals for s in p.slices]
     cruxes = []
     seen: list = []
     for s in all_slices:
-        if any(same(s, t) for t in seen):
+        if any(same_slice(s, t) for t in seen):
             continue
         seen.append(s)
-        present = [p.architect for p in proposals if any(same(s, ps) for ps in p.slices)]
+        present = [p.architect for p in proposals if any(same_slice(s, ps) for ps in p.slices)]
         if len(present) != len(proposals):
-            absent = [p.architect for p in proposals if p.architect not in present]
-            cruxes.append(Crux(topic=f"include slice {s.title!r}?",
-                               positions={**{a: "include" for a in present},
-                                          **{a: "omit" for a in absent}}))
+            cruxes.append(_include_crux(s.title, present, [p.architect for p in proposals]))
     return cruxes
 
 

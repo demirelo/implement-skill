@@ -2,7 +2,29 @@
 the loop artifacts and these return markdown / a tier label. `review` is duck-typed to
 review.ReviewRound (.routed/.escalated/.advisory, each a list of review.Finding with .locations)."""
 
+import re
+
 TIER_EMOJI = {"green": "🟢", "yellow": "🟡", "red": "🔴"}
+
+# Characters/sequences Markdown would interpret instead of display: inline markup and pipes,
+# non-intraword underscores, entity look-alikes, URL autolink triggers, and leading block markers.
+_MARKUP = re.compile(
+    r"[\\`*~|<\[\]]"
+    r"|(?<![^\W_])_|_(?![^\W_])"
+    r"|&(?=#?\w+;)"
+    r"|:(?=//)|(?<=www)\."
+    r"|^(?=>|(?:#{1,6}|[-+]|\d{1,9}[.)])\s)."
+)
+
+
+def _literal(value) -> str:
+    """Render ``value`` as literal, single-line Markdown text that is also safe in a table cell.
+
+    Plain text passes through unchanged; anything Markdown would interpret becomes a numeric
+    character reference (displayed as the original character) and line breaks become ``<br>``.
+    """
+    text = _MARKUP.sub(lambda m: f"&#{ord(m[0])};", f"{value}".strip())
+    return "<br>".join(text.splitlines())
 
 
 def _criterion_status(value) -> str:
@@ -85,16 +107,18 @@ def render_decision_trace(trace) -> str:
     if winner:
         size, margin = trace.get("winner_size"), trace.get("margin")
         if margin is None:
-            lines.append(f"🏆 **{winner}** won (uncontested) — {size}-line diff.")
+            lines.append(f"🏆 **{_literal(winner)}** won (uncontested) — {size}-line diff.")
         else:
-            lines.append(f"🏆 **{winner}** won — {size}-line diff, {margin} lines smaller than the runner-up.")
+            lines.append(f"🏆 **{_literal(winner)}** won — {size}-line diff, {margin} lines smaller than the runner-up.")
     else:
         lines.append("No candidate reached green.")
     lines += ["", "| Builder | Result | Turns | Diff | Why it stopped |", "|---|---|---|---|---|"]
     for c in trace.get("candidates", []):
         mark = "🏆 " if c.get("winner") else ""
-        lines.append(f"| {mark}{c['name']} | {c['status']} | {c['turns']} | {c['diff_size']} | {c['why_stopped']} |")
-    reverts = [f"- {c['name']}: {r}" for c in trace.get("candidates", []) for r in c.get("reverted", [])]
+        cells = [_literal(c[key]) for key in ("name", "status", "turns", "diff_size", "why_stopped")]
+        lines.append(f"| {mark}{' | '.join(cells)} |")
+    reverts = [f"- {_literal(c['name'])}: {_literal(r)}"
+               for c in trace.get("candidates", []) for r in c.get("reverted", [])]
     if reverts:
         lines += ["", "**Tried and reverted:**", *reverts]
     return "\n".join(lines)
@@ -106,7 +130,7 @@ def _criterion_evidence_block(evidence, acceptance_ids=()) -> str:
     expected = tuple(acceptance_ids) if acceptance_ids else tuple(sorted(evidence))
     lines = ["## Criterion evidence", "", "| Criterion | Status |", "|---|---|"]
     for criterion_id in expected:
-        lines.append(f"| {criterion_id} | {_criterion_status(evidence.get(criterion_id))} |")
+        lines.append(f"| {_literal(criterion_id)} | {_criterion_status(evidence.get(criterion_id))} |")
     return "\n".join(lines) + "\n\n"
 
 
@@ -129,10 +153,15 @@ def render_pr_body(*, goal, consensus_notes, acceptance_k, acceptance_n, review,
         unavail = list(trace.get("unavailable", []))
         failed = [c["name"] for c in trace.get("candidates", []) if c.get("status") == "failed"]
         if unavail:
-            decisions.append(f"- Builder(s) unavailable this run — skipped, not substituted: {', '.join(unavail)}")
+            decisions.append(f"- Builder(s) unavailable this run — skipped, not substituted: {', '.join(map(_literal, unavail))}")
         if failed:
-            decisions.append(f"- Builder(s) that failed mid-run (candidate dropped): {', '.join(failed)}")
-    decisions_md = "\n".join(decisions) if decisions else "- None — ready for review."
+            decisions.append(f"- Builder(s) that failed mid-run (candidate dropped): {', '.join(map(_literal, failed))}")
+    if decisions:
+        decisions_md = "\n".join(decisions)
+    elif label == "green":
+        decisions_md = "- None — ready for review."
+    else:   # the tier is authoritative: an unexplained yellow/red/unknown must not read as ready
+        decisions_md = "- Tier is not green, but no specific decision was recorded — find out why before merging."
     summary = (f"{len(review.routed)} routed · {len(review.escalated)} escalated · "
                f"{len(review.advisory)} advisory")
     body = (
