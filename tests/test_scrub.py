@@ -1,5 +1,8 @@
 import sys
 from pathlib import Path
+
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent / "skills" / "implement" / "scripts"))
 from scrub import scrub, is_secret_file
 
@@ -35,3 +38,22 @@ def test_is_secret_file_flags_dotenv_and_pem():
 def test_is_secret_file_anchors_id_key():
     assert is_secret_file(Path("id_rsa"))         # bare private key
     assert not is_secret_file(Path("myid_rsa"))   # not over-broad on substrings
+
+
+# Built from parts, so that secret scanners do not report this file.
+@pytest.mark.parametrize("token", [
+    "ghp_" + "a1" * 18, "gho_" + "a1" * 18, "github_pat_" + "a1" * 30, "AKIA" + "A1" * 8,
+    "AIza" + "b-3_5" * 7, "xoxb-" + "1234567890-abcdefghij", "sk_live_" + "a1" * 12, "npm_" + "a1" * 18,
+])
+def test_scrub_redacts_common_tokens_without_being_told(token):
+    assert scrub(f'+key = "{token}"', []) == '+key = "***"'
+
+
+def test_scrub_keeps_similar_names():
+    text = "ghp_helper github_pat_name AKIA AIzawa npm_config_registry xoxb-short"
+    assert scrub(text, []) == text
+
+
+def test_is_secret_file_flags_other_private_keys():
+    assert all(is_secret_file(Path(name)) for name in ("id_ecdsa", "id_dsa", ".netrc"))
+    assert not is_secret_file(Path("id_ecdsa.pub"))
