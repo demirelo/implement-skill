@@ -5,9 +5,17 @@ import re
 from pathlib import Path
 
 _SK = re.compile(r"\b(sk|ops|pk)-[A-Za-z0-9_\-]{20,}\b")
+# Tokens with a fixed prefix. These are the ones most often pasted into code, tests and logs.
+_TOKENS = re.compile(
+    r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,}"  # GitHub
+    r"|(?:AKIA|ASIA)[A-Z0-9]{16}"                                     # AWS access key id
+    r"|AIza[A-Za-z0-9_\-]{35}"                                        # Google API key
+    r"|xox[abeoprs]-[A-Za-z0-9\-]{20,}"                               # Slack
+    r"|[sr]k_live_[A-Za-z0-9]{20,}"                                   # Stripe
+    r"|npm_[A-Za-z0-9]{36})(?![A-Za-z0-9])")                          # npm
 # a PEM / OpenSSH private-key block (body, not just the filename) — exfil-via-worktree leaks these
 _PEM = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----", re.DOTALL)
-_SECRET_NAME = re.compile(r"(^\.env(\..+)?$)|(\.(pem|key|p12|pfx)$)|(^id_(rsa|ed25519)$)")
+_SECRET_NAME = re.compile(r"(^\.env(\..+)?$)|(\.(pem|key|p12|pfx)$)|(^id_(rsa|ed25519|ecdsa|dsa)$)|(^\.netrc$)")
 _CRED_NAME = re.compile(r"(API_KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)", re.IGNORECASE)
 
 
@@ -16,6 +24,7 @@ def scrub(text: str, secrets: list[str]) -> str:
         if s:
             text = text.replace(s, "***")
     text = _PEM.sub("***", text)
+    text = _TOKENS.sub("***", text)
     return _SK.sub("***", text)
 
 

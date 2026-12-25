@@ -171,13 +171,43 @@ def _diff_header_paths(header: str) -> tuple[str, str]:
     return tokens[0], tokens[1]
 
 
-def _find_block(lines: list[str], block: list[str]) -> int:
-    if not block:
-        return 0
-    for start in range(0, len(lines) - len(block) + 1):
-        if lines[start:start + len(block)] == block:
-            return start
-    return -1
+def _find_blocks(lines: list[str], block: list[str]) -> list[int]:
+    return [start for start in range(len(lines) - len(block) + 1)
+            if lines[start:start + len(block)] == block]
+
+
+def _read_lines(path: Path) -> tuple[list[str], str]:
+    """Return the lines and the line ending that the file uses.
+
+    str.splitlines() also splits at form feeds and Unicode separators, and read_text() hides
+    CRLF. Writing such a file back would change lines that the patch does not touch.
+    """
+    with path.open(encoding="utf-8", newline="") as stream:
+        text = stream.read()
+    newline = "\r\n" if "\r\n" in text else "\n"
+    if newline == "\r\n" and text.count("\n") != text.count("\r\n"):
+        raise ValueError(f"structured fallback does not support mixed line endings: {path.name}")
+    lines = text.split(newline)
+    if lines[-1] == "":
+        lines.pop()
+    return lines, newline
+
+
+def _validate_insertions(repo_path, sections: tuple[_Section, ...]) -> None:
+    """Refuse an insertion that does not say where it goes.
+
+    For a hunk with only added lines, `git apply` ignores the line number in the header and
+    writes the lines at the end of the file. That is correct only for an empty file.
+    """
+    root = Path(repo_path).resolve(strict=False)
+    for section in sections:
+        target = _relative_patch_path(section.old)
+        if target is None or not (root / target).is_file() or not (root / target).stat().st_size:
+            continue
+        for hunk in section.hunks:
+            if hunk and all(line.startswith("+") for line in hunk):
+                raise ValueError(f"hunk in {target} has no context lines, so its position is not known; "
+                                 "include unchanged lines around the insertion")
 
 
 def _relative_path(target: str, raw: str) -> str | None:
@@ -329,7 +359,7 @@ def _apply_structured(repo_path, diff_text) -> ApplyResult:
             return ApplyResult(False, "no valid patches in input")
 
         root = Path(repo_path).resolve(strict=False)
-        updates: dict[Path, list[str]] = {}
+        updates: dict[Path, tuple[list[str], str]] = {}
         for section in sections:
             target = _relative_patch_path(section.new if section.new != "/dev/null" else section.old)
             if not target:
@@ -340,20 +370,25 @@ def _apply_structured(repo_path, diff_text) -> ApplyResult:
             if path.is_symlink():
                 return ApplyResult(False, "structured fallback does not support writes through symlinks")
             if path not in updates:
-                updates[path] = path.read_text().splitlines()
-            lines = updates[path]
+                updates[path] = _read_lines(path)
+            lines = updates[path][0]
             for hunk in section.hunks:
                 old_block = [line[1:] for line in hunk if line.startswith((" ", "-"))]
                 new_block = [line[1:] for line in hunk if line.startswith((" ", "+"))]
-                start = _find_block(lines, old_block)
-                if start == -1:
+                starts = _find_blocks(lines, old_block) if old_block else []
+                if not starts:
                     return ApplyResult(False, f"structured fallback could not match hunk in {target}")
+                if len(starts) > 1:
+                    return ApplyResult(False, f"hunk in {target} matches {len(starts)} places; "
+                                              "include more unchanged lines around the change")
+                start = starts[0]
                 lines[start:start + len(old_block)] = new_block
 
         # No filesystem write occurs until every section and hunk has parsed, validated, read,
         # and matched. This keeps an invalid later file from contaminating earlier files.
-        for path, lines in updates.items():
-            path.write_text("\n".join(lines) + ("\n" if lines else ""))
+        for path, (lines, newline) in updates.items():
+            with path.open("w", encoding="utf-8", newline="") as stream:
+                stream.write(newline.join(lines) + (newline if lines else ""))
     except (OSError, ValueError) as exc:
         return ApplyResult(False, str(exc))
     return ApplyResult(ok=bool(updates), error="" if updates else "no valid patches in input")
@@ -366,7 +401,9 @@ def apply_patch(repo_path, diff_text) -> ApplyResult:
     try:
         # This preflight must happen before git apply --check: git itself would read the candidate
         # tree before we have rejected hostile paths or links.
-        _validate_sections(repo_path, _parse_sections(diff_text), diff_text)
+        sections = _parse_sections(diff_text)
+        _validate_sections(repo_path, sections, diff_text)
+        _validate_insertions(repo_path, sections)
     except (OSError, ValueError) as exc:
         return ApplyResult(False, str(exc))
 

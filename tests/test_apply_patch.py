@@ -291,3 +291,47 @@ def test_structured_fallback_rolls_back_all_files_when_later_hunk_is_invalid(tmp
     assert result.ok is False
     assert first.read_bytes() == before_first
     assert second.read_bytes() == before_second
+
+
+def _file(tmp_path, content: bytes):
+    path = tmp_path / "code.py"
+    path.write_bytes(content)
+    return path
+
+
+def test_insertion_without_context_is_refused_instead_of_moved_to_the_end(tmp_path):
+    path = _file(tmp_path, b"a\nb\nc\n")
+    result = apply_patch(tmp_path, "--- a/code.py\n+++ b/code.py\n@@ -1,0 +2 @@\n+new\n")
+    assert result.ok is False and "no context lines" in result.error
+    assert path.read_bytes() == b"a\nb\nc\n"
+
+
+@pytest.mark.parametrize("old", ["/dev/null", "a/code.py"])
+def test_insertion_without_context_is_correct_for_new_and_empty_files(tmp_path, old):
+    if old != "/dev/null":
+        _file(tmp_path, b"")
+    result = apply_patch(tmp_path, f"--- {old}\n+++ b/code.py\n@@ -0,0 +1 @@\n+new\n")
+    assert result.ok is True, result.error
+    assert (tmp_path / "code.py").read_bytes() == b"new\n"
+
+
+@pytest.mark.parametrize("before, after", [
+    (b"a\r\nb\r\nc\r\n", b"a\r\nB\r\nc\r\n"),
+    ("a\r\nb\r\nform\x0cfeed\u2028é\r\n".encode(), "a\r\nB\r\nform\x0cfeed\u2028é\r\n".encode()),
+])
+def test_structured_fallback_keeps_the_rest_of_the_file(tmp_path, before, after):
+    path = _file(tmp_path, before)
+    result = apply_patch(tmp_path, "--- a/code.py\n+++ b/code.py\n@@ -1,2 +1,2 @@\n a\n-b\n+B\n")
+    assert result.ok is True, result.error
+    assert path.read_bytes() == after
+
+
+@pytest.mark.parametrize("content, message", [
+    (b"a\r\nx\r\na\r\n", "matches 2 places"),
+    (b"a\r\nb\n", "mixed line endings"),
+])
+def test_structured_fallback_refuses_to_guess(tmp_path, content, message):
+    path = _file(tmp_path, content)
+    result = apply_patch(tmp_path, "--- a/code.py\n+++ b/code.py\n@@ -1 +1 @@\n-a\n+A\n")
+    assert result.ok is False and message in result.error
+    assert path.read_bytes() == content
